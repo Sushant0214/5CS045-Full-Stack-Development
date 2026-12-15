@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/connect.php';
+require 'connect.php';
 
 $id = filter_var($_GET['id'] ?? '', FILTER_VALIDATE_INT);
 if ($id === false || $id < 1) {
@@ -28,7 +28,6 @@ $title = $record['title'];
 $description = $record['description'];
 $levelId = $record['level_id'];
 $durationWeeks = $record['duration_weeks'];
-$imageUrl = $record['image_url'];
 $errors = [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -36,7 +35,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $description = trim($_POST['description'] ?? '');
     $levelId = filter_var($_POST['level_id'] ?? '', FILTER_VALIDATE_INT);
     $durationWeeks = filter_var($_POST['duration_weeks'] ?? '', FILTER_VALIDATE_INT);
-    $imageUrl = trim($_POST['image_url'] ?? '');
 
     if ($title === '' || mb_strlen($title) > 100) {
         $errors[] = 'Title is required and must be 100 characters or fewer.';
@@ -54,31 +52,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Duration must be a whole number of weeks (at least 1).';
     }
 
-    if ($imageUrl === '' || mb_strlen($imageUrl) > 512) {
-        $errors[] = 'Image URL or filename is required and must be 512 characters or fewer.';
+    $maxSize = 2 * 1024 * 1024; // 2 MB
+    $allowed = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/webp' => 'webp',
+    ];
+    $imageFile = null;
+    $imagePath = null;
+    $mime = null;
+    $file = $_FILES['file'] ?? null;
+
+    if ($file !== null && $file['error'] !== UPLOAD_ERR_NO_FILE) {
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            $errors[] = 'The upload failed. Please try again.';
+        } elseif ($file['size'] > $maxSize) {
+            $errors[] = 'File is too large (maximum 2 MB).';
+        } else {
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->file($file['tmp_name']);
+            if (!isset($allowed[$mime])) {
+                $errors[] = 'Only JPG, PNG or WEBP images are allowed.';
+                $mime = null;
+            }
+        }
+    }
+
+    if (!$errors && $mime !== null) {
+        $imageFile = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+        $imagePath = __DIR__ . '/uploads/' . $imageFile;
+        if (!move_uploaded_file($file['tmp_name'], $imagePath)) {
+            $errors[] = 'The image could not be saved.';
+            $imageFile = null;
+            $imagePath = null;
+        }
     }
 
     if (!$errors) {
-        $update = $pdo->prepare(
-            'UPDATE topics
-             SET title = :title,
-                 description = :description,
-                 level_id = :level_id,
-                 duration_weeks = :duration_weeks,
-                 image_url = :image_url
-             WHERE id = :id'
-        );
-        $update->execute([
-            'title' => $title,
-            'description' => $description,
-            'level_id' => $levelId,
-            'duration_weeks' => $durationWeeks,
-            'image_url' => $imageUrl,
-            'id' => $id,
-        ]);
+        try {
+            $update = $pdo->prepare(
+                'UPDATE topics
+                 SET title = :title,
+                     description = :description,
+                     level_id = :level_id,
+                     duration_weeks = :duration_weeks,
+                     image_url = COALESCE(:image, image_url)
+                 WHERE id = :id'
+            );
+            $update->execute([
+                'title' => $title,
+                'description' => $description,
+                'level_id' => $levelId,
+                'duration_weeks' => $durationWeeks,
+                'image' => $imageFile,
+                'id' => $id,
+            ]);
 
-        header('Location: index.php');
-        exit;
+            if ($imageFile !== null && !empty($record['image_url']) && !preg_match('#^https?://#i', $record['image_url'])) {
+                $oldPath = __DIR__ . '/uploads/' . basename($record['image_url']);
+                if (is_file($oldPath)) {
+                    unlink($oldPath);
+                }
+            }
+
+            header('Location: index.php');
+            exit;
+        } catch (PDOException $e) {
+            if ($imagePath !== null && is_file($imagePath)) {
+                unlink($imagePath);
+            }
+            error_log($e->getMessage());
+            $errors[] = 'The record could not be saved. Please try again.';
+        }
     }
 
     $levelId = $_POST['level_id'] ?? '';
@@ -117,7 +162,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </ul>
       <?php endif; ?>
 
-      <form method="post">
+      <form method="post" enctype="multipart/form-data">
         <p>
           <label for="title">Title</label><br>
           <input type="text" id="title" name="title" maxlength="100" required
@@ -148,9 +193,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </p>
 
         <p>
-          <label for="image_url">Image URL (or filename in uploads/)</label><br>
-          <input type="text" id="image_url" name="image_url" maxlength="512" required
-                 value="<?= htmlspecialchars($imageUrl) ?>">
+          <label for="file">Image (JPG, PNG or WEBP, maximum 2 MB — leave empty to keep current)</label><br>
+          <input type="file" id="file" name="file"
+                 accept="image/jpeg,image/png,image/webp">
         </p>
 
         <button type="submit" class="button">Save changes</button>

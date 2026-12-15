@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/connect.php';
+require 'connect.php';
 
 $id = filter_var($_GET['id'] ?? '', FILTER_VALIDATE_INT);
 if ($id === false || $id < 1) {
@@ -8,7 +8,7 @@ if ($id === false || $id < 1) {
 }
 
 $stmt = $pdo->prepare(
-    'SELECT t.id, t.title, d.level_name
+    'SELECT t.id, t.title, t.image_url, d.level_name
      FROM topics t
      INNER JOIN difficulty_levels d ON t.level_id = d.level_id
      WHERE t.id = :id'
@@ -26,6 +26,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $del = $pdo->prepare('DELETE FROM topics WHERE id = :id');
         $del->execute(['id' => $id]);
+
+        if (!empty($record['image_url']) && !preg_match('#^https?://#i', $record['image_url'])) {
+            $path = __DIR__ . '/uploads/' . basename($record['image_url']);
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
+
         header('Location: index.php');
         exit;
     } catch (PDOException $e) {

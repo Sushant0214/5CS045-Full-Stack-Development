@@ -1,17 +1,56 @@
 <?php
-require __DIR__ . '/connect.php';
-require_once __DIR__ . '/function.php';
+require 'connect.php';
+require_once 'function.php';
 
-$stmt = $pdo->prepare(
-    'SELECT t.id, t.title, t.description, t.level_id, t.duration_weeks, t.image_url, d.level_name
-     FROM topics t
-     INNER JOIN difficulty_levels d ON t.level_id = d.level_id
-     ORDER BY t.id DESC'
-);
+$levelStmt = $pdo->prepare('SELECT level_id, level_name FROM difficulty_levels ORDER BY level_id ASC');
+$levelStmt->execute();
+$difficultyLevels = $levelStmt->fetchAll();
+
+$search = trim($_GET['q'] ?? '');
+$filter = trim($_GET['filter'] ?? '');
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 10;
+
+$where = [];
+$params = [];
+
+if ($search !== '') {
+    $where[] = 't.title LIKE :search';
+    $params['search'] = '%' . $search . '%';
+}
+
+if ($filter !== '') {
+    $filterInt = filter_var($filter, FILTER_VALIDATE_INT);
+    if ($filterInt !== false && $filterInt > 0) {
+        $where[] = 't.level_id = :filter';
+        $params['filter'] = $filterInt;
+    } else {
+        $filter = '';
+    }
+}
+
+$whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+$fromSql = ' FROM topics t INNER JOIN difficulty_levels d ON t.level_id = d.level_id';
+
+$count = $pdo->prepare('SELECT COUNT(*)' . $fromSql . $whereSql);
+$count->execute($params);
+$totalRecords = (int) $count->fetchColumn();
+$totalPages = max(1, (int) ceil($totalRecords / $perPage));
+$page = min($page, $totalPages);
+$offset = ($page - 1) * $perPage;
+
+$sql = 'SELECT t.id, t.title, t.description, t.level_id, t.duration_weeks, t.image_url, d.level_name'
+     . $fromSql . $whereSql
+     . ' ORDER BY t.id DESC LIMIT :limit OFFSET :offset';
+$stmt = $pdo->prepare($sql);
+foreach ($params as $key => $value) {
+    $stmt->bindValue(':' . $key, $value);
+}
+$stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+$stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
 $stmt->execute();
 $rows = $stmt->fetchAll();
 
-// Normalize DB rows to match function.php keys ("level" and "length")
 $topics = array_map(
     static fn(array $row): array => [
         'id' => (int) $row['id'],
@@ -68,6 +107,24 @@ $formattedTotalDuration = formatDuration($totalWeeks);
       <section class="gallery-section" id="teaching">
         <h2>Topics</h2>
 
+        <form method="get" action="index.php" class="search-form">
+          <input type="search" name="q" placeholder="Search topics by title"
+                 value="<?= htmlspecialchars($search) ?>">
+
+          <select name="filter">
+            <option value="">All Levels</option>
+            <?php foreach ($difficultyLevels as $lvl): ?>
+              <option value="<?= (int) $lvl['level_id'] ?>"
+                <?= ($filter === (string) $lvl['level_id']) ? 'selected' : '' ?>>
+                <?= htmlspecialchars($lvl['level_name']) ?>
+              </option>
+            <?php endforeach; ?>
+          </select>
+
+          <button type="submit" class="button">Search</button>
+          <a href="index.php">Reset</a>
+        </form>
+
         <div class="gallery">
           <?php if (!$topics): ?>
             <p>No records found.</p>
@@ -100,6 +157,23 @@ $formattedTotalDuration = formatDuration($totalWeeks);
             <?php endforeach; ?>
           <?php endif; ?>
         </div>
+
+        <nav class="pagination" aria-label="Pagination">
+          <?php
+          for ($i = 1; $i <= $totalPages; $i++) {
+              $linkParams = ['page' => $i];
+              if ($search !== '') {
+                  $linkParams['q'] = $search;
+              }
+              if ($filter !== '') {
+                  $linkParams['filter'] = $filter;
+              }
+              $url = 'index.php?' . http_build_query($linkParams);
+              $activeClass = ($i === $page) ? ' class="active-page"' : '';
+              echo '<a href="' . htmlspecialchars($url) . '"' . $activeClass . '>' . $i . '</a> ';
+          }
+          ?>
+        </nav>
 
         <br>
         <h3>Beginner Topics</h3>
@@ -163,8 +237,7 @@ $formattedTotalDuration = formatDuration($totalWeeks);
 
   <footer id="contact">
     <p>Herald College Kathmandu</p>
-    <p class="footer-mail"><a href="#">sarayu@example.com</a></p>
-    <small>Built for 5CS045 Full Stack Web Development, Week 4.</small>
+    <p class="footer-mail"><a href="#">otter@example.com</a></p>
   </footer>
 
 </body>
